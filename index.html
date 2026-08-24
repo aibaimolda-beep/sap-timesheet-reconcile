@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Сверка табелей</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" />
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <style>
+    :root { --ink:#172033; --muted:#667085; --accent:#2463eb; --ok:#087443; --warn:#b54708; --bad:#b42318; --line:#e4e7ec; --bg:#f7f9fc; }
+    * { box-sizing:border-box; } body { margin:0; font:15px/1.45 Inter,Segoe UI,Arial,sans-serif; color:var(--ink); background:var(--bg); }
+    main { max-width:1160px; margin:auto; padding:42px 24px 56px; } h1 { font-size:32px; margin:0 0 8px; } h2 { font-size:19px; margin:0 0 16px; } p { color:var(--muted); margin:0; }
+    .intro { margin-bottom:28px; }.card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:22px; margin-top:18px; box-shadow:0 2px 5px #10182808; }
+    .files, .mapping { display:grid; grid-template-columns:1fr 1fr; gap:16px; }.drop { border:1.5px dashed #b8c2d8; border-radius:10px; padding:18px; min-height:118px; background:#fbfcff; }
+    .drop strong { display:block; margin-bottom:5px; }.drop small { color:var(--muted); display:block; margin:8px 0; } input[type=file] { max-width:100%; } .file-name { color:var(--ok); font-size:13px; min-height:20px; }
+    label { display:grid; gap:6px; font-weight:600; } select, button { min-height:40px; border-radius:8px; font:inherit; } select { border:1px solid #bfc7d5; background:#fff; padding:0 10px; }
+    button { border:0; background:var(--accent); color:#fff; padding:0 18px; font-weight:650; cursor:pointer; } button:disabled { background:#a9b9da; cursor:not-allowed; }.actions { display:flex; align-items:center; gap:14px; margin-top:18px; }.status { color:var(--muted); }
+    .hidden { display:none; }.summary { display:flex; gap:12px; flex-wrap:wrap; margin:16px 0; }.badge { border-radius:999px; padding:5px 10px; font-weight:650; font-size:13px; }.same { color:var(--ok); background:#eaf7ef; }.diff { color:var(--bad); background:#fff0ef; }.missing { color:var(--warn); background:#fff6e8; }
+    .table-wrap { overflow:auto; max-height:480px; border:1px solid var(--line); border-radius:8px; } table { border-collapse:collapse; width:100%; background:#fff; } th,td { padding:10px 12px; text-align:left; border-bottom:1px solid var(--line); white-space:nowrap; } th { position:sticky; top:0; background:#f8fafc; font-size:13px; } tr:last-child td { border-bottom:0; } .row-diff { background:#fff7f6; }.row-missing { background:#fffaf0; }
+    .note { margin-top:12px; font-size:13px; } #clearSapBtn { background:#fff; color:#b42318; border:1px solid #f3c4c0; min-height:32px; padding:0 10px; margin-top:8px; font-size:12px; } @media (max-width:720px) { main{padding:28px 16px}.files,.mapping{grid-template-columns:1fr} h1{font-size:27px} }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="intro"><h1>Сверка табелей работников</h1><p>Загрузите табель и выгрузку SAP. Данные обрабатываются только в вашем браузере и никуда не отправляются.</p></section>
+    <section class="card"><h2>1. Загрузите файлы</h2><div class="files">
+      <div class="drop"><strong>Табель работников</strong><small>Excel: .xlsx, .xls, .csv</small><input id="timesheetFile" type="file" accept=".xlsx,.xls,.csv" /><div id="timesheetName" class="file-name"></div></div>
+      <div class="drop"><strong>Выгрузка SAP</strong><small>Excel: .xlsx, .xls, .csv. Последняя выгрузка хранится локально в этом браузере до замены.</small><input id="sapFile" type="file" accept=".xlsx,.xls,.csv" /><div id="sapName" class="file-name"></div><button id="clearSapBtn" class="hidden" type="button">Удалить сохранённую выгрузку</button></div>
+    </div></section>
+    <section id="mappingCard" class="card hidden"><h2>2. Проверьте соответствие колонок</h2><p class="note">Выберите общий идентификатор сотрудника (рекомендуется табельный номер) и колонку с итогом рабочих дней.</p><div class="mapping">
+      <label>Табель — сотрудник<select id="tsPerson"></select></label><label>SAP — сотрудник<select id="sapPerson"></select></label>
+      <label>Табель — рабочие дни<select id="tsDays"></select></label><label>SAP — рабочие дни<select id="sapDays"></select></label>
+    </div><div class="actions"><button id="compareBtn">Сверить данные</button><span id="status" class="status"></span></div></section>
+    <section id="resultCard" class="card hidden"><h2>3. Результат</h2><div id="summary" class="summary"></div><div class="actions"><button id="downloadBtn">Скачать результат в Excel</button></div><div class="table-wrap"><table><thead><tr><th>Сотрудник</th><th>Рабочие дни — табель</th><th>Рабочие дни — SAP</th><th>Разница</th><th>Статус</th></tr></thead><tbody id="resultsBody"></tbody></table></div></section>
+  </main>
+  <script>
+    const SAP_ARCHIVE_KEY = 'tabularCheck.sapArchive.v1';
+    const state = { timesheet: null, sap: null, sapArchiveName: '', results: [] };
+    const $ = id => document.getElementById(id);
+    const normal = value => String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const preferred = (headers, words) => headers.find(h => words.some(w => normal(h).includes(w))) || headers[0];
+    const numeric = value => { const text = String(value ?? '').trim(); if (!text) return null; const n = Number(text.replace(/\s/g, '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
+    function readFile(file) { return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = e => { try { const book = XLSX.read(e.target.result, { type:'array', raw:true }); const sheet = book.Sheets[book.SheetNames[0]]; const rows = XLSX.utils.sheet_to_json(sheet, { defval:'', raw:true }); if (!rows.length) throw new Error('В первом листе нет строк с данными'); resolve(rows); } catch (err) { reject(err); } }; reader.onerror = () => reject(new Error('Не удалось прочитать файл')); reader.readAsArrayBuffer(file); }); }
+    function setOptions(id, headers, selected) { const select = $(id); select.innerHTML = ''; headers.forEach(h => { const option = new Option(h, h, false, h === selected); select.add(option); }); }
+    function setupSelectors() { if (!state.timesheet || !state.sap) return; const a = Object.keys(state.timesheet[0]); const b = Object.keys(state.sap[0]); if (!a.length || !b.length) return; setOptions('tsPerson', a, preferred(a, ['табельн','идент','сотрудник','фио','фамил'])); setOptions('sapPerson', b, preferred(b, ['табельн','id','идент','сотрудник','фио','фамил'])); setOptions('tsDays', a, preferred(a, ['рабоч', 'дн', 'явк'])); setOptions('sapDays', b, preferred(b, ['рабоч', 'дн', 'явк'])); $('mappingCard').classList.remove('hidden'); }
+    function showSapArchive() { const name = state.sapArchiveName || 'сохранённая выгрузка'; $('sapName').textContent = `✓ ${name}: ${state.sap.length} строк (из локального архива)`; $('clearSapBtn').classList.remove('hidden'); }
+    async function onFile(kind) { const input = $(kind + 'File'); const target = $(kind + 'Name'); if (!input.files[0]) return; target.textContent = 'Загрузка…'; try { state[kind] = await readFile(input.files[0]); if (kind === 'sap') { state.sapArchiveName = input.files[0].name; localStorage.setItem(SAP_ARCHIVE_KEY, JSON.stringify({ name: state.sapArchiveName, rows: state.sap })); showSapArchive(); } else target.textContent = `✓ ${input.files[0].name}: ${state[kind].length} строк`; setupSelectors(); } catch (err) { state[kind] = null; target.textContent = 'Ошибка: ' + err.message; } }
+    function compare() { const fields = { tsPerson:$('tsPerson').value, sapPerson:$('sapPerson').value, tsDays:$('tsDays').value, sapDays:$('sapDays').value }; const index = new Map(); state.sap.forEach(row => { const person = String(row[fields.sapPerson] ?? '').trim(); if (!person) return; const key = normal(person); const days = numeric(row[fields.sapDays]); const existing = index.get(key); index.set(key, { person, days: (existing?.days ?? 0) + (days ?? 0), valid: (existing?.valid ?? true) && days !== null }); }); const seen = new Set(); const results = state.timesheet.map(row => { const person = String(row[fields.tsPerson] ?? '').trim(); const ts = numeric(row[fields.tsDays]); const sap = index.get(normal(person)); seen.add(normal(person)); let status, difference = null, sapDays = sap?.days ?? null; if (!person) status = 'Нет идентификатора'; else if (!sap) status = 'Нет в SAP'; else if (ts === null || !sap.valid) status = 'Некорректное значение'; else { difference = +(ts - sapDays).toFixed(2); status = difference === 0 ? 'Совпадает' : 'Расхождение'; } return { person: person || '—', timesheetDays: ts, sapDays, difference, status }; }); index.forEach((sap, key) => { if (!seen.has(key)) results.push({ person:sap.person, timesheetDays:null, sapDays:sap.days, difference:null, status:'Нет в табеле' }); }); state.results = results.sort((a,b) => a.status === 'Совпадает' ? 1 : b.status === 'Совпадает' ? -1 : a.person.localeCompare(b.person, 'ru')); render(); }
+    function display(value) { return value === null || value === undefined ? '—' : Number.isInteger(value) ? value : value.toLocaleString('ru-RU', { maximumFractionDigits:2 }); }
+    function render() { const same = state.results.filter(r => r.status === 'Совпадает').length, diff = state.results.filter(r => r.status === 'Расхождение').length, missing = state.results.length - same - diff; $('summary').innerHTML = `<span class="badge same">Совпадает: ${same}</span><span class="badge diff">Расхождения: ${diff}</span><span class="badge missing">Требуют проверки: ${missing}</span>`; $('resultsBody').innerHTML = state.results.map(r => `<tr class="${r.status === 'Расхождение' ? 'row-diff' : r.status === 'Совпадает' ? '' : 'row-missing'}"><td>${escapeHtml(r.person)}</td><td>${display(r.timesheetDays)}</td><td>${display(r.sapDays)}</td><td>${display(r.difference)}</td><td>${r.status}</td></tr>`).join(''); $('resultCard').classList.remove('hidden'); $('status').textContent = `Сверено: ${state.results.length} сотрудников.`; }
+    function escapeHtml(v) { return String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+    $('timesheetFile').addEventListener('change', () => onFile('timesheet')); $('sapFile').addEventListener('change', () => onFile('sap')); $('clearSapBtn').addEventListener('click', () => { localStorage.removeItem(SAP_ARCHIVE_KEY); state.sap = null; state.sapArchiveName = ''; $('sapName').textContent = 'Сохранённая выгрузка удалена. Загрузите новую.'; $('clearSapBtn').classList.add('hidden'); $('mappingCard').classList.add('hidden'); });
+    try { const archived = JSON.parse(localStorage.getItem(SAP_ARCHIVE_KEY)); if (archived?.rows?.length) { state.sap = archived.rows; state.sapArchiveName = archived.name; showSapArchive(); } } catch (_) { localStorage.removeItem(SAP_ARCHIVE_KEY); }
+    $('compareBtn').addEventListener('click', compare);
+    $('downloadBtn').addEventListener('click', () => { const rows = state.results.map(r => ({ 'Сотрудник':r.person, 'Рабочие дни — табель':r.timesheetDays, 'Рабочие дни — SAP':r.sapDays, 'Разница':r.difference, 'Статус':r.status })); const sheet = XLSX.utils.json_to_sheet(rows); sheet['!cols'] = [{wch:30},{wch:23},{wch:21},{wch:12},{wch:22}]; const book = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(book, sheet, 'Сверка'); XLSX.writeFile(book, 'Сверка_табеля_и_SAP.xlsx'); });
+  </script>
+</body>
+</html>
